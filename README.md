@@ -190,8 +190,53 @@ visible.
 
 --platform gpu/cpu/tpu
 
---cpus x default=4 JAX CPU worker setting for MAP and NUTS; also sets local CPU devices for NUTS pmap
+--cpus x default=4 JAX CPU worker setting; also sets local devices for per-site MAP and NUTS pmap
 
 --pi uniform/empirical/F3x4 default=uniform codon equilibrium frequencies
 
 --pi-pseudocount x default=0.5 pseudocount for empirical and F3x4 codon frequencies
+
+## CPU site parallelism and benchmarking
+
+CPU per-site MAP splits sites across `--cpus` devices using `pmap`, with `vmap`
+within each device. The default is four devices; use `--cpus 8` to request eight
+or `--cpus 1` for the single-device `vmap` path. Scalar omega, GPU/TPU fitting,
+and NUTS site likelihoods retain `vmap`; NUTS chain parallelism remains separate.
+Devices are configured before JAX initialization, and startup logs show the
+selected site mapping. Python callers can opt in by passing `site_devices` to
+`make_log_density_fn`; its default retains `vmap`.
+
+Run benchmarks from the repository root in the active Python environment, using
+a separate output directory for reports and fitted results:
+
+```sh
+mkdir -p /tmp/tombombadil-pmap
+python -m test.run_site_benchmark --variant production --cpus 8 --report /tmp/tombombadil-pmap/check-8.json
+python -m test.run_map_benchmark --site-variant production --cpus 8 \
+  --alignment porB3_aligned.fasta --omega-mode per-site --exclude-invariant \
+  --max-it 100 --fixed-iterations --output-jax /tmp/tombombadil-pmap/map-8 \
+  --report /tmp/tombombadil-pmap/map-8.json
+```
+
+Compare `--site-variant production` (the current implementation) with `vmap`,
+and repeat with `--cpus 4`. Run each configuration in a fresh process, sequentially
+to avoid CPU contention. The JSON report records actual device counts, a complete
+compilation-inclusive warmup pass, first-step startup time, a second warmed MAP
+pass, peak process memory, and fitted parameters. Both passes start from the same
+parameters and disable progress output. `--cpus` is a JAX worker/device setting,
+not OS CPU affinity.
+
+For the protected porB3 fit, replace `--fixed-iterations --max-it 100` with
+`--max-it 500 --convergence-patience 5 --convergence-check-every 10
+--convergence-min-steps 50 --check-map-reference`. Numerical checks use the
+existing tolerances without modifying the reference fixtures.
+
+Site-level `pmap` is restricted to per-site MAP. Scalar-mode sharding changed
+gradients at the symmetric initial parameters, despite matching objective values;
+the fixed-parameter diagnostic runner retains that case for investigation.
+
+To check the repeated-data identity, use `test.run_site_benchmark --action
+objective --variant baseline` on the original alignment, then pass its JSON report
+as `--reference` when evaluating the repeated alignment with `--variant pmap`.
+Repeat with `--params initial` and `--params fitted`; use `--omega-mode per-site`
+for the MAP experiment. These objective checks are separate from timed runs.

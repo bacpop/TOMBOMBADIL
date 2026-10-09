@@ -14,6 +14,14 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 
 class TestCpuWorkerConfiguration(unittest.TestCase):
+    def test_benchmark_import_does_not_initialize_jax(self):
+        result = subprocess.run(
+            [sys.executable, "-c", "import sys; import test.run_map_benchmark; "
+             "assert 'jax' not in sys.modules"],
+            cwd=PROJECT_ROOT, capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def parse_options(self, *arguments):
         argv = ["tombombadil", "--alignment", "unused.fasta", *arguments]
         with mock.patch.object(sys, "argv", argv):
@@ -22,6 +30,43 @@ class TestCpuWorkerConfiguration(unittest.TestCase):
     def test_default_cpu_worker_count_is_four(self):
         options = self.parse_options()
         self.assertEqual(options.cpus, 4)
+
+    def test_per_site_map_configures_requested_devices_and_preserves_flags(self):
+        for cpus in (4, 8):
+            with self.subTest(cpus=cpus), mock.patch.dict(os.environ, {
+                "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=false --xla_force_host_platform_device_count=2"
+            }, clear=True):
+                options = self.parse_options("--omega-mode", "per-site", "--cpus", str(cpus))
+                configure_jax_for_options(options)
+                self.assertEqual(os.environ["NPROC"], str(cpus))
+                self.assertEqual(os.environ["XLA_FLAGS"],
+                    f"--xla_cpu_multi_thread_eigen=false --xla_force_host_platform_device_count={cpus}")
+
+    def test_per_site_map_startup_and_mapper_on_four_and_eight_devices(self):
+        child_script = textwrap.dedent(
+            """
+            import sys
+            cpus = int(sys.argv[1])
+            from tombombadil.__main__ import configure_jax_for_options, get_options
+            sys.argv = ["tombombadil", "--alignment", "unused.fasta",
+                        "--omega-mode", "per-site", "--cpus", str(cpus)]
+            configure_jax_for_options(get_options())
+            assert "jax" not in sys.modules
+            import jax
+            assert jax.local_device_count() == cpus
+            import unittest
+            from test.test_site_benchmark import TestSiteBatching
+            result = unittest.TextTestRunner().run(
+                unittest.defaultTestLoader.loadTestsFromTestCase(TestSiteBatching))
+            assert result.wasSuccessful()
+            """
+        )
+        for cpus in (4, 8):
+            with self.subTest(cpus=cpus), tempfile.TemporaryDirectory() as tmp:
+                env = dict(os.environ, NPROC="1", XLA_FLAGS="", MPLCONFIGDIR=tmp)
+                result = subprocess.run([sys.executable, "-c", child_script, str(cpus)],
+                    cwd=PROJECT_ROOT, env=env, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_non_positive_cpu_count_is_rejected(self):
         for value in ("0", "-1"):

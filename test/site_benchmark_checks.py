@@ -38,12 +38,16 @@ def compare_trees(actual, expected):
     import jax
     import numpy as np
     errors = []
-    for a, b in zip(jax.tree.leaves(actual), jax.tree.leaves(expected), strict=True):
+    if jax.tree.structure(actual) != jax.tree.structure(expected):
+        raise AssertionError("Objective/gradient tree structures differ")
+    actual_leaves = jax.tree_util.tree_flatten_with_path(actual)[0]
+    for (path, a), b in zip(actual_leaves, jax.tree.leaves(expected), strict=True):
         a, b = np.asarray(a), np.asarray(b)
         if not (np.all(np.isfinite(a)) and np.all(np.isfinite(b))):
             raise AssertionError("Non-finite objective or gradient")
         errors.append(float(np.max(np.abs(a-b))))
-        np.testing.assert_allclose(a, b, rtol=1e-6, atol=1e-8)
+        np.testing.assert_allclose(a, b, rtol=1e-6, atol=1e-8,
+                                   err_msg=f"Tree path: {jax.tree_util.keystr(path)}")
     return max(errors, default=0.0)
 
 
@@ -52,20 +56,23 @@ def check_variant(candidate, baseline):
     import numpy as np
     from test.site_benchmark_variants import site_mapper
     from tombombadil import sample
-    from test.test_baselines import TestLikelihoodGradientReference
+    from test import test_baselines
 
-    original = sample.make_log_density_fn
+    original = test_baselines.make_log_density_fn
     try:
-        sample.make_log_density_fn = candidate.make_log_density_fn
-        TestLikelihoodGradientReference().test_likelihood_and_gradient_match_fixed_reference()
+        test_baselines.make_log_density_fn = candidate.make_log_density_fn
+        test_baselines.TestLikelihoodGradientReference().test_likelihood_and_gradient_match_fixed_reference()
     finally:
-        sample.make_log_density_fn = original
+        test_baselines.make_log_density_fn = original
     report = {"protected_reference": "passed", "cases": []}
     # Pairwise coverage avoids an enormous Cartesian product of expensive AD
     # compilations while varying every objective switch and boundary condition.
     name = getattr(candidate, "_variant_name", "baseline")
-    batch = 16 if name in ("baseline", "production", "sequential") else int(name.removeprefix("checkpoint").removeprefix("batch"))
-    for i, n in enumerate(sorted({1, batch-1, batch, batch+1, batch*2+3})):
+    batch = (jax.local_device_count() if name == "pmap" else
+             16 if name in ("baseline", "production", "sequential") else
+             int(name.removeprefix("checkpoint").removeprefix("batch")))
+    sizes = (1, max(1, batch-1), batch, batch+1, batch*2+3)
+    for i, n in enumerate(sizes):
         pi = np.full(61, 1/61) if i % 2 == 0 else np.arange(1, 62) / 1891
         X = np.zeros((61, n), dtype=np.int64)
         for col in range(n):

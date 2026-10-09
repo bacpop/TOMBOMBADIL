@@ -77,6 +77,12 @@ class TestLikelihoodGradientReference(unittest.TestCase):
 
 class TestPerSiteMapIntegration(unittest.TestCase):
     def test_cli_outputs_match_fixed_porB3_reference(self):
+        self._check_cli_reference(4)
+
+    def test_eight_cpu_cli_outputs_match_fixed_porB3_reference(self):
+        self._check_cli_reference(8)
+
+    def _check_cli_reference(self, cpus):
         project_root = Path(__file__).resolve().parents[1]
         alignment = project_root / "porB3_aligned.fasta"
         reference = MAP_REFERENCE
@@ -111,6 +117,8 @@ class TestPerSiteMapIntegration(unittest.TestCase):
                 "--exclude-invariant",
                 "--platform",
                 "cpu",
+                "--cpus",
+                str(cpus),
             ]
             result = subprocess.run(
                 command,
@@ -125,6 +133,10 @@ class TestPerSiteMapIntegration(unittest.TestCase):
                 result.returncode,
                 0,
                 msg=f"CLI failed.\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}",
+            )
+            self.assertRegex(
+                result.stderr,
+                rf"Site likelihood: pmap across {cpus} CPU devices",
             )
             self.assertRegex(
                 result.stderr,
