@@ -7,7 +7,7 @@ import unittest
 
 import numpy as np
 
-from tombombadil.alignment import count_codons, read_alignment, read_fasta
+from tombombadil.alignment import CODON_LIST, count_codons, read_alignment, read_fasta
 from tombombadil.domains import parse_domain_labels
 
 
@@ -52,6 +52,25 @@ class TestCodonCounting(unittest.TestCase):
         self.assertEqual(observed[:, 0].sum(), 0)  # ambiguous codons are excluded
         self.assertEqual(observed[:, 1].sum(), 2)
         self.assertEqual(observed[:, 2].sum(), 0)  # stop codons are excluded
+
+    def test_count_codons_excludes_codons_with_ambiguity_at_any_position(self):
+        # Sample "one" has one ambiguous character per codon: N in position 1,
+        # 2 and 3, a gap, an IUPAC code, and lowercase n.
+        # Sample "two" has clean codons, which are the only ones that should be counted.
+        ambiguous = ["NAA", "CNA", "AAN", "-AA", "ARA", "naa"]
+        clean = ["AAA", "CAA", "AAG", "GAA", "AGA", "TTT"]
+        contents = f">one\n{''.join(ambiguous)}\n>two\n{''.join(clean)}\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "ambiguous.fasta"
+            path.write_text(contents)
+            observed, samples = count_codons(path)
+
+        self.assertEqual(samples, 2)
+        self.assertEqual(observed.shape, (61, len(clean)))
+        for site, codon in enumerate(clean):
+            with self.subTest(site=site, ambiguous=ambiguous[site]):
+                self.assertEqual(observed[:, site].sum(), 1)
+                self.assertEqual(observed[CODON_LIST.index(codon), site], 1)
 
 
 class TestDomainLabels(unittest.TestCase):

@@ -66,16 +66,17 @@ def count_codons(file_name):
                 counts = np.zeros((65, bases.shape[0] // 3), dtype=np.int32)
 
             ambiguous = (bases != 97) & (bases != 99) & (bases != 103) & (bases != 116)
-            bases = np.copy(bases)
-            bases[ambiguous] = 64
-            codon_bases = bases.reshape(-1, 3).copy()
-            codon_bases[codon_bases == 97] = 0  # A
-            codon_bases[codon_bases == 99] = 1  # C
-            codon_bases[codon_bases == 103] = 2  # G
-            codon_bases[codon_bases == 116] = 3  # T
-            codon_bases[:, 1] = np.left_shift(codon_bases[:, 1], 2)
-            codon_bases[:, 0] = np.left_shift(codon_bases[:, 0], 4)
-            codon_map = np.fmin(np.sum(codon_bases, axis=1), 64)
+            # Flag a codon as ambiguous if ANY of its three bases is not a/c/g/t.
+            # (Previously the ambiguity marker 64 was bit-shifted in int8 and
+            # overflowed to 0 = "A" in codon positions 1 and 2.)
+            ambiguous_codon = ambiguous.reshape(-1, 3).any(axis=1)
+            codon_chars = bases.reshape(-1, 3)
+            codes = np.zeros(codon_chars.shape, dtype=np.int32)  # a -> 0
+            codes[codon_chars == 99] = 1   # c
+            codes[codon_chars == 103] = 2  # g
+            codes[codon_chars == 116] = 3  # t
+            codon_map = 16 * codes[:, 0] + 4 * codes[:, 1] + codes[:, 2]
+            codon_map[ambiguous_codon] = 64  # removed below with the stop codons
             for site, codon in enumerate(codon_map):
                 counts[codon, site] += 1
 
