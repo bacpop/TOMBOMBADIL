@@ -2,6 +2,8 @@ CLAUDE.md
 summary.md
 # Data files
 data/
+*.csv
+*.pdf
 
 # Byte-compiled / optimized / DLL files
 __pycache__/
